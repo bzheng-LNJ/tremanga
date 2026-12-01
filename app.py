@@ -404,6 +404,24 @@ def _master_section(cat, records, done_key):
     return to_master
 
 
+def _export_section(cat_id, cat):
+    """把這個種類的整個資料庫下載成 Excel（盤點、對帳用）。"""
+    st.divider()
+    with st.expander(f"下載{cat['label']}資料（Excel）"):
+        conn = current_conn(cat_id)
+        n = db.count(conn, cat)
+        st.caption(f"目前 {n:,} 筆，內容是網站上最新的資料（含其他組別剛發佈的內容）。")
+        if n and st.button("產生 Excel 檔", key=f"export_{cat_id}"):
+            with st.spinner("產生中…"):
+                st.session_state[f"export_bytes_{cat_id}"] = db.to_excel_bytes(conn, cat)
+        data = st.session_state.get(f"export_bytes_{cat_id}")
+        if data:
+            st.download_button(f"下載 {cat['label']}資料.xlsx", data=data,
+                               file_name=f"{cat['label']}資料_{db.now_str()[:10]}.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               key=f"export_dl_{cat_id}")
+
+
 def _batch_category_section(cat_id, cat, editor):
     """批次設定類別：篩選已登錄的商品，一次套用同一個類別。"""
     field = next((f for f in cat["fields"] if f.get("choices") == "category"), None)
@@ -554,6 +572,7 @@ def page_maintain():
         st.download_button(f"下載 {cat['db']}", data=ss.last_bytes[cat_id],
                            file_name=cat["db"], mime="application/octet-stream")
 
+    _export_section(cat_id, cat)
     _batch_category_section(cat_id, cat, editor)
 
     st.divider()
