@@ -412,8 +412,12 @@ def _export_section(cat_id, cat):
         n = db.count(conn, cat)
         st.caption(f"目前 {n:,} 筆，內容是網站上最新的資料（含其他組別剛發佈的內容）。")
         if n and st.button("產生 Excel 檔", key=f"export_{cat_id}"):
-            with st.spinner("產生中…"):
-                st.session_state[f"export_bytes_{cat_id}"] = db.to_excel_bytes(conn, cat)
+            try:
+                with st.spinner("產生中…"):
+                    st.session_state[f"export_bytes_{cat_id}"] = db.to_excel_bytes(conn, cat)
+            except Exception as e:
+                st.error(f"產生 Excel 失敗：{type(e).__name__}: {e}")
+                return
         data = st.session_state.get(f"export_bytes_{cat_id}")
         if data:
             st.download_button(f"下載 {cat['label']}資料.xlsx", data=data,

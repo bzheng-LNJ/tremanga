@@ -294,42 +294,51 @@ def db_str(v) -> str:
     return clean_text(v)
 
 
-def export_frame(cat_conn, cat) -> pd.DataFrame:
-    """整張表轉成給人看的表格：欄名用中文，價格轉成數字，條碼維持文字。"""
-    df = fetch_all(cat_conn, cat)
-    for f in cat["fields"]:
-        if f["kind"] == "price":
-            # 能轉成數字的轉成數字；不是數字的（例如「190/1個」）保留原文，不在匯出時弄丟
-            def num(v):
-                n = pd.to_numeric(v, errors="coerce")
-                if pd.isna(n):
-                    return v if v else None
-                return int(n) if float(n).is_integer() else float(n)
-            df[f["key"]] = df[f["key"]].map(num).astype(object)
-    return df.rename(columns={f["key"]: f["label"] for f in cat["fields"]})
+def _export_value(v, kind):
+    """匯出用：價格能轉成數字就轉成數字（不是數字的，例如「190/1個」，保留原文）；其他保持文字。"""
+    if v is None or v == "":
+        return None
+    if kind == "price":
+        try:
+            n = float(str(v).replace(",", ""))
+            return int(n) if n.is_integer() else n
+        except ValueError:
+            return v
+    return v
 
 
 def to_excel_bytes(cat_conn, cat) -> bytes:
-    """匯出成 Excel：凍結表頭、加篩選、條碼欄設成文字格式（不會變成 9.78E+12）。"""
+    """
+    匯出成 Excel：欄名用中文、凍結表頭、加篩選、條碼欄設成文字格式（不會變成 9.78E+12）。
+    直接用 openpyxl 寫，不經過 pandas，避免不同版本的 pandas 行為不同。
+    """
     import io
+    from openpyxl import Workbook
     from openpyxl.utils import get_column_letter
 
-    df = export_frame(cat_conn, cat)
-    code_labels = {f["label"] for f in cat["fields"] if f["kind"] in ("isbn", "jan")}
+    fields = cat["fields"]
+    keys = [f["key"] for f in fields]
+    rows = cat_conn.execute(f"SELECT {', '.join(keys)} FROM {cat['table']}").fetchall()
+
+    wb = Workbook(write_only=False)
+    ws = wb.active
+    ws.title = cat["label"][:31]
+    ws.append([f["label"] for f in fields])
+    for r in rows:
+        ws.append([_export_value(v, f["kind"]) for v, f in zip(r, fields)])
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for i, f in enumerate(fields, start=1):
+        letter = get_column_letter(i)
+        sample = [len(str(r[i - 1] or "")) for r in rows[:200]]
+        width = max([len(f["label"])] + sample)
+        ws.column_dimensions[letter].width = min(max(width * 1.6, 8), 60)
+        if f["kind"] in ("isbn", "jan"):
+            for (cell,) in ws.iter_rows(min_row=2, min_col=i, max_col=i):
+                cell.number_format = "@"
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        df.to_excel(w, sheet_name=cat["label"][:31], index=False)
-        ws = w.sheets[cat["label"][:31]]
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-        for i, col in enumerate(df.columns, start=1):
-            letter = get_column_letter(i)
-            sample = df[col].head(200).map(lambda v: "" if pd.isna(v) else str(v))
-            width = max([len(str(col))] + [len(v) for v in sample]) if len(sample) else len(str(col))
-            ws.column_dimensions[letter].width = min(max(width * 1.6, 8), 60)
-            if col in code_labels:
-                for cell in ws[letter][1:]:
-                    cell.number_format = "@"
+    wb.save(buf)
     return buf.getvalue()
 
 
