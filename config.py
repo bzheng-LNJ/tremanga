@@ -159,6 +159,18 @@ CATEGORIES = {
 }
 
 
+# ---------------------------------------------------------------- 明曜店中文書
+# 明曜店自己的中文書母檔：欄位、類別、賣上分析設定都跟「中文書」相同，只是存在另一個資料庫檔，
+# 兩間店的資料完全分開（盤點時各自下載自己的母檔）。
+import copy as _copy
+
+_mingyao = _copy.deepcopy(CATEGORIES["books"])
+_mingyao.update({"label": "中文書（明曜店）", "db": "books_mingyao.db"})
+CATEGORIES = {k: v for k, v in [(k, v) for k, v in CATEGORIES.items() if k == "books"]
+              + [("books_mingyao", _mingyao)]
+              + [(k, v) for k, v in CATEGORIES.items() if k != "books"]}
+
+
 # ---------------------------------------------------------------- マスタ登録表
 # 依條碼分表（跟採購工具相同）：978 開頭 → book 表，其他 → other 表。
 # 試算表網址放在 Secrets：

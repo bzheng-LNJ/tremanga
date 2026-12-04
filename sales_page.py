@@ -200,7 +200,7 @@ def _analysis_tab(ctx):
     minor = sales.pivot_minor(detail, table)
     names = sales.group_labels(detail)
     top = names[sales.GROUP]
-    unit = "冊" if cat_id == "books" else "個"
+    unit = "冊" if cat_id.startswith("books") else "個"
     shown = dict(names, **sales.count_labels(unit))
 
     # ---- 概況
