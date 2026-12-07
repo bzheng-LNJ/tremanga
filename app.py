@@ -1,5 +1,5 @@
 """
-app.py — 中文書籍查詢系統（Streamlit）
+app.py — 不太共通商品查詢系統（Streamlit）
 
   🔍 商品查詢：選商品種類 → 輸入關鍵字 → 在表格上選取範圍複製
   🛠 資料維護：密碼登入 → 選商品種類 → 上傳建檔檔案 → 預覽 → 發佈（直接寫回 GitHub）
@@ -26,7 +26,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MAX_RESULTS = 300
 CAT_IDS = list(CATEGORIES)
 
-st.set_page_config(page_title="中文書籍查詢系統", page_icon="📚", layout="wide")
+st.set_page_config(page_title="不太共通商品查詢系統", page_icon="📚", layout="wide")
 
 
 def db_path(cat_id: str) -> str:
@@ -79,7 +79,7 @@ def pick_category(key: str) -> str:
 
 # ====================================================================== 查詢頁
 def page_search():
-    st.title("📚 中文書籍查詢系統")
+    st.title("📚 不太共通商品查詢系統")
     cat_id = pick_category("search_cat")
     cat = CATEGORIES[cat_id]
     conn = current_conn(cat_id)
