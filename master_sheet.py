@@ -41,6 +41,22 @@ def _token_info(secrets) -> dict:
         except Exception:
             continue
     if raw is None:
+        # 常見的貼法錯誤：權杖寫在某個 [表格] 下面，就會變成那個表格裡的一項。也一併找找看。
+        try:
+            for name in list(secrets.keys()):
+                try:
+                    sub = secrets[name]
+                    for k in TOKEN_KEYS:
+                        if k in sub:
+                            raw = sub[k]
+                            break
+                except Exception:
+                    continue
+                if raw is not None:
+                    break
+        except Exception:
+            pass
+    if raw is None:
         raise MasterSheetError("Secrets 裡沒有 Google 登入權杖（google_oauth_token 或 gcp_oauth_token）。")
     if isinstance(raw, str):
         try:
