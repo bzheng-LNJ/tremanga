@@ -37,9 +37,15 @@ const HEADER = ['收信時間', '寄件者', '主旨', '種類', '檔名', '試�
 function setup() {
   const index = getIndex_();
   getFolder_();
-  Object.keys(CONFIG.LABELS).concat([CONFIG.DONE_LABEL]).forEach(function (name) {
-    findLabel_(name, true);
+  // 建檔用的標籤請在 Gmail 自己建立；這裡只檢查找不找得到，找不到也不會中斷
+  Object.keys(CONFIG.LABELS).forEach(function (name) {
+    const l = findLabel_(name, false);
+    Logger.log((l ? '✅ 找到標籤：' + l.getName() : '⚠️ 找不到標籤「' + name + '」，請在 Gmail 建立（或確認名稱）') );
   });
+  findLabel_(CONFIG.DONE_LABEL, true);
+  const related = GmailApp.getUserLabels().map(function (l) { return l.getName(); })
+    .filter(function (n) { return n.indexOf('不太共通') >= 0; });
+  Logger.log('目前信箱裡含「不太共通」的標籤：' + (related.join('、') || '（沒有）'));
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'run') ScriptApp.deleteTrigger(t);
   });
@@ -86,7 +92,8 @@ function run() {
 
 /** 找標籤（不分大小寫、全形半形空白）；create=true 時找不到就建立。已存在或名稱衝突時不會報錯。 */
 function findLabel_(name, create) {
-  const norm = function (s) { return String(s).normalize('NFKC').replace(/\s+/g, '').toLowerCase(); };
+  // Gmail 把「/」「-」「_」和空白視為同一種分隔（例：「中文書/xxx」跟「中文書-xxx」會衝突），比對時一視同仁
+  const norm = function (s) { return String(s).normalize('NFKC').replace(/[\s\/\-_]+/g, '').toLowerCase(); };
   const hit = GmailApp.getUserLabels().filter(function (l) { return norm(l.getName()) === norm(name); })[0];
   if (hit || !create) return hit || null;
   try {
