@@ -200,6 +200,25 @@ def _github():
         return None
 
 
+def _secrets_problem() -> str:
+    """說明 [github] 為什麼讀不到（只列出區塊和欄位名稱，不顯示任何值）。"""
+    try:
+        keys = list(st.secrets.keys())
+    except Exception as e:
+        return f"Secrets 的格式有錯誤，整份都讀不到：{type(e).__name__}: {e}"
+    if "github" not in keys:
+        shown = "、".join(f"[{k}]" if hasattr(st.secrets[k], "keys") else k for k in keys) or "（空的）"
+        return f"Secrets 裡沒有 [github] 區塊。目前讀到的是：{shown}"
+    try:
+        g = st.secrets["github"]
+        missing = [k for k in ("token", "repo") if k not in g]
+        if missing:
+            return f"[github] 區塊缺少：{'、'.join(missing)}（目前有：{'、'.join(g.keys())}）"
+    except Exception as e:
+        return f"[github] 讀取失敗：{type(e).__name__}: {e}"
+    return ""
+
+
 def _login() -> str | None:
     """用 Secrets 的 [editors] 密碼登入，回傳登錄者名稱。"""
     ss = st.session_state
@@ -543,6 +562,9 @@ def page_maintain():
         st.markdown(f"上傳{cat['label']}的建檔檔案（Excel 或 CSV），確認預覽沒問題後按「發佈」，查詢頁就會更新。")
     else:
         st.warning("尚未設定 GitHub 連線（Secrets 的 [github]），目前為下載模式：發佈後需手動上傳 .db 到 GitHub。")
+        problem = _secrets_problem()
+        if problem:
+            st.caption("診斷：" + problem)
 
     sources = ["上傳檔案", "貼上文字"] + (["信箱附件"] if mail_inbox.configured(st.secrets) else [])
     source = st.radio("資料來源", sources, horizontal=True, key=f"src_{cat_id}")
