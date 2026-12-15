@@ -19,6 +19,7 @@ import synonyms as syn
 import curation_page
 import master_sheet as ms
 import categories as cats
+import mail_inbox
 import sales_page
 from config import CATEGORIES, MASTER_SHEETS
 
@@ -224,6 +225,45 @@ def _login() -> str | None:
             st.rerun()
         st.error("密碼不正確。")
     return None
+
+
+class SheetData:
+    """信箱附件（Apps Script 轉存的試算表）包裝成跟上傳檔案一樣的介面，後續流程共用。"""
+
+    def __init__(self, name: str, data: bytes):
+        self._data = data
+        self.name = name.rsplit(".", 1)[0] + ".csv"
+
+    def getvalue(self) -> bytes:
+        return self._data
+
+
+def _mail_source(cat_id, cat):
+    """列出這個種類「待建檔」的信箱附件，選一個 → 回傳 (SheetData, 清單列)。"""
+    if st.session_state.get("mail_flash"):
+        st.success(st.session_state.pop("mail_flash"))
+    try:
+        with st.spinner("讀取信箱附件清單…"):
+            pending = mail_inbox.list_pending(st.secrets, cat_id)
+    except Exception as e:
+        st.error(f"讀不到信箱附件清單：{e}")
+        return None, None
+    if not pending:
+        st.info(f"目前沒有{cat['label']}的待建檔附件。信件加上對應標籤後，最多 30 分鐘會出現在這裡。")
+        return None, None
+    labels = [mail_inbox.label(r) for r in pending]
+    pick = st.selectbox(f"待建檔的附件（{len(pending)} 個）", labels, key=f"mail_{cat_id}")
+    rec = pending[labels.index(pick)]
+    cache = st.session_state.setdefault("mail_cache", {})
+    sid = rec.get("試算表ID", "")
+    if sid not in cache:
+        try:
+            with st.spinner("讀取附件內容…"):
+                cache[sid] = mail_inbox.fetch_csv(st.secrets, sid)
+        except Exception as e:
+            st.error(f"讀不到這個附件：{e}")
+            return None, None
+    return SheetData(rec.get("檔名") or "信箱附件", cache[sid]), rec
 
 
 class PastedData:
@@ -504,8 +544,12 @@ def page_maintain():
     else:
         st.warning("尚未設定 GitHub 連線（Secrets 的 [github]），目前為下載模式：發佈後需手動上傳 .db 到 GitHub。")
 
-    source = st.radio("資料來源", ["上傳檔案", "貼上文字"], horizontal=True, key=f"src_{cat_id}")
-    if source == "上傳檔案":
+    sources = ["上傳檔案", "貼上文字"] + (["信箱附件"] if mail_inbox.configured(st.secrets) else [])
+    source = st.radio("資料來源", sources, horizontal=True, key=f"src_{cat_id}")
+    mail_rec = None
+    if source == "信箱附件":
+        up, mail_rec = _mail_source(cat_id, cat)
+    elif source == "上傳檔案":
         up = st.file_uploader("上傳建檔檔案", type=["xlsx", "xls", "csv"], key=f"up_{cat_id}")
     else:
         text = st.text_area(
@@ -564,6 +608,12 @@ def page_maintain():
             result = f"{up.name}：新增 {ins} 筆、更新 {upd} 筆（{cat['label']}共 {total:,} 筆）"
             ss.setdefault("published", {})[done_key] = "✅ 已發佈 — " + result
             ss.setdefault("last_bytes", {})[cat_id] = new_bytes
+            if mail_rec:                                   # 信箱附件：清單上標成已建檔
+                try:
+                    mail_inbox.mark_done(st.secrets, mail_rec["row"], f"{db.now_str()[:16]} {editor}")
+                    ss["mail_flash"] = f"✅ 已發佈並標成已建檔 — {result}"
+                except Exception as e:
+                    ss.setdefault("master_msg", {})[done_key] = (False, f"附件清單狀態更新失敗（資料已發佈）：{e}")
             if to_master:
                 with st.spinner("寫入マスタ登録表…"):
                     ok, text = _write_master(cat, records)
