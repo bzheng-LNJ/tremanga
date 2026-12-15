@@ -79,12 +79,21 @@ def fetch_csv(secrets, sheet_id: str) -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
-def mark_done(secrets, row: int, note: str) -> None:
+def _set_status(secrets, row: int, text: str) -> None:
     gc = _client(secrets)
     ws = gc.open_by_url(configured(secrets)).sheet1
     head = ws.row_values(1)
     col = head.index("狀態") + 1
-    ws.update_cell(row, col, f"已建檔 {note}")
+    ws.update_cell(row, col, text)
+
+
+def mark_done(secrets, row: int, note: str) -> None:
+    _set_status(secrets, row, f"已建檔 {note}")
+
+
+def mark_skipped(secrets, row: int, note: str) -> None:
+    """誤丟進清單、不需要建檔的附件：狀態改成「略過」，之後不再列出（想恢復就在清單上改回「待建檔」）。"""
+    _set_status(secrets, row, f"略過 {note}")
 
 
 def label(rec: dict) -> str:

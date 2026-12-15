@@ -273,6 +273,16 @@ def _mail_source(cat_id, cat):
     labels = [mail_inbox.label(r) for r in pending]
     pick = st.selectbox(f"待建檔的附件（{len(pending)} 個）", labels, key=f"mail_{cat_id}")
     rec = pending[labels.index(pick)]
+    if st.button("🗑 這個附件不需要建檔（從清單移除）", key=f"mail_skip_{cat_id}_{rec['row']}",
+                 help="狀態會改成「略過」，之後不再出現；想恢復，到附件清單把狀態改回「待建檔」。"):
+        try:
+            mail_inbox.mark_skipped(st.secrets, rec["row"],
+                                    f"{db.now_str()[:16]} {st.session_state.get('editor', '')}")
+            st.session_state["mail_flash"] = f"已從清單移除：{rec.get('檔名', '')}"
+        except Exception as e:
+            st.error(f"移除失敗：{e}")
+            return None, None
+        st.rerun()
     cache = st.session_state.setdefault("mail_cache", {})
     sid = rec.get("試算表ID", "")
     if sid not in cache:
