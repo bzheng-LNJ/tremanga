@@ -16,20 +16,17 @@
  *   4. 執行紀錄會印出「附件清單網址」，貼到查詢系統 Secrets：
  *        [mail_inbox]
  *        index_url = "那個網址"
- *   之後要改標籤，改下面的 LABELS 再存檔就好。
+ *   之後要改標籤，改下面的 LABELS 再存檔就好（標籤可以先在 Gmail 建好，也可以讓 setup 自動建立）。
  */
 
 const CONFIG = {
   // Gmail 標籤名稱 → 查詢系統的商品種類（books＝中文書、books_mingyao＝中文書（明曜店）、
   // stationery＝文具、jumpshop＝JUMP SHOP、goods＝周邊）
+  // 要新增其他種類，照格式多加一行，例如：'文具-不太共通系統建檔': 'stationery',
   LABELS: {
-    '建檔/中文書': 'books',
-    '建檔/明曜中文書': 'books_mingyao',
-    '建檔/文具': 'stationery',
-    '建檔/JUMP SHOP': 'jumpshop',
-    '建檔/周邊': 'goods',
+    '中文書-不太共通系統建檔': 'books',
   },
-  DONE_LABEL: '建檔/已轉存',
+  DONE_LABEL: '不太共通系統-已轉存',
   FOLDER_NAME: '查詢系統_信件附件',
   INDEX_NAME: '查詢系統_信件附件清單',
   EXTENSIONS: ['xlsx', 'xls', 'csv'],
@@ -41,7 +38,7 @@ function setup() {
   const index = getIndex_();
   getFolder_();
   Object.keys(CONFIG.LABELS).concat([CONFIG.DONE_LABEL]).forEach(function (name) {
-    GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
+    findLabel_(name, true);
   });
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'run') ScriptApp.deleteTrigger(t);
@@ -54,16 +51,16 @@ function setup() {
 function run() {
   const index = getIndex_().getSheets()[0];
   const folder = getFolder_();
-  const done = GmailApp.getUserLabelByName(CONFIG.DONE_LABEL) || GmailApp.createLabel(CONFIG.DONE_LABEL);
+  const done = findLabel_(CONFIG.DONE_LABEL, true);
   const seen = {};
   index.getDataRange().getValues().slice(1).forEach(function (r) { seen[r[7] + '|' + r[4]] = true; });
 
   Object.keys(CONFIG.LABELS).forEach(function (labelName) {
-    const label = GmailApp.getUserLabelByName(labelName);
+    const label = findLabel_(labelName, false);
     if (!label) return;
     const kind = CONFIG.LABELS[labelName];
     label.getThreads(0, 100).forEach(function (thread) {
-      const isDone = thread.getLabels().some(function (l) { return l.getName() === CONFIG.DONE_LABEL; });
+      const isDone = thread.getLabels().some(function (l) { return l.getName() === done.getName(); });
       if (isDone) return;
       thread.getMessages().forEach(function (msg) {
         msg.getAttachments().forEach(function (att) {
@@ -85,6 +82,20 @@ function run() {
       thread.addLabel(done);
     });
   });
+}
+
+/** 找標籤（不分大小寫、全形半形空白）；create=true 時找不到就建立。已存在或名稱衝突時不會報錯。 */
+function findLabel_(name, create) {
+  const norm = function (s) { return String(s).normalize('NFKC').replace(/\s+/g, '').toLowerCase(); };
+  const hit = GmailApp.getUserLabels().filter(function (l) { return norm(l.getName()) === norm(name); })[0];
+  if (hit || !create) return hit || null;
+  try {
+    return GmailApp.createLabel(name);
+  } catch (e) {
+    const again = GmailApp.getUserLabels().filter(function (l) { return norm(l.getName()) === norm(name); })[0];
+    if (again) return again;
+    throw new Error('無法建立標籤「' + name + '」：' + e.message + '（請先在 Gmail 手動建立這個標籤）');
+  }
 }
 
 function getFolder_() {
