@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>賣上分析｜不太共通商品查詢系統</title>
+<!--
+  賣上分析（靜態頁，放在 GitHub Pages，不會休眠）
+
+  計算規則跟 Streamlit 版 sales.py / sales_page.py 相同：
+    上傳或貼上賣上資料 → 自動辨識欄位 → 用條碼對照商品資料庫（repo 裡的 .db）
+    → 依分析維度分組 → 圓餅圖、彙總表、商品明細、下載 Excel
+  賣上資料只在瀏覽器裡計算，不會上傳到任何地方。
+  類別對照表 category_rules.csv 的編輯還是在 Streamlit 維護頁。
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="shared.js"></script>
+<style>
+  :root {
+    --bg: #fafaf8; --fg: #1f2328; --muted: #6b7280; --line: #e3e3de;
+    --accent: #b4462f; --accent-soft: #f6e7e3; --warn-bg: #fff6dd; --err-bg: #fde8e6; --ok-bg: #e9f6ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 24px 60px; }
+  .nav { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .nav a { padding: 8px 14px; color: var(--muted); text-decoration: none; font-size: 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .nav a.on { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  h1 { font-size: 22px; margin: 0 0 14px; }
+  h2 { font-size: 17px; margin: 26px 0 10px; }
+  .label { font-size: 13px; color: var(--muted); margin: 10px 0 6px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pills button { border: 1px solid var(--line); background: #fff; color: var(--fg);
+                  padding: 6px 13px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .pills button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pills.small button { padding: 4px 11px; font-size: 13px; }
+  textarea { width: 100%; height: 180px; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace;
+             padding: 10px; border: 1px solid #cfcfc8; border-radius: 8px; background: #fff; }
+  select, input[type=file] { font-size: 14px; }
+  select { padding: 5px 8px; border: 1px solid #cfcfc8; border-radius: 6px; background: #fff; max-width: 100%; }
+  .msg { padding: 9px 12px; border-radius: 8px; margin: 10px 0; font-size: 14px; }
+  .msg.warn { background: var(--warn-bg); } .msg.err { background: var(--err-bg); } .msg.info { background: #eef2f7; }
+  details { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+  summary { cursor: pointer; font-size: 14px; }
+  .maprow { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 10px; }
+  .maprow label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  .maprow select { width: 100%; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0 8px; }
+  .metric { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+  .metric .k { font-size: 12px; color: var(--muted); }
+  .metric .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .notes { font-size: 13px; color: var(--muted); }
+  .notes div { margin: 2px 0; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .chart { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .chart h3 { font-size: 14px; margin: 0 0 8px; }
+  .chartbody { display: flex; gap: 14px; align-items: center; }
+  .legend { font-size: 13px; flex: 1; min-width: 0; }
+  .legend div { display: flex; gap: 6px; align-items: center; padding: 1px 0; }
+  .legend .sw { width: 11px; height: 11px; border-radius: 3px; flex: none; }
+  .legend .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .legend .pc { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tablebox { overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 8px; max-height: 560px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 10px; text-align: left; white-space: nowrap; }
+  th { position: sticky; top: 0; background: #f3f3ef; font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.wide { white-space: normal; min-width: 260px; }
+  tr.total td { font-weight: 600; background: #fafaf6; }
+  .btn { border: 1px solid var(--accent); background: var(--accent); color: #fff; padding: 8px 16px;
+         border-radius: 8px; cursor: pointer; font-size: 14px; margin-top: 14px; }
+  .cap { font-size: 13px; color: var(--muted); margin: 6px 0; }
+  @media (max-width: 800px) { .charts, .metrics { grid-template-columns: 1fr 1fr; } .charts { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="nav"></div>
+  <h1>📊 賣上分析</h1>
+
+  <div class="label">商品種類</div>
+  <div class="pills" id="cats"></div>
+
+  <div class="label">資料來源</div>
+  <div class="pills small" id="srcs"></div>
+  <div id="srcFile" style="margin-top:10px">
+    <input type="file" id="file" accept=".xlsx,.xls,.csv">
+  </div>
+  <div id="srcPaste" style="margin-top:10px; display:none">
+    <textarea id="paste" placeholder="從 Excel 或系統報表複製後貼上，建議連欄位名稱列一起貼。"></textarea>
+  </div>
+
+  <div id="out"></div>
+</div>
+
+<script>
+// ================================================================== 賣上資料欄位（sales.py）
+const SALES_SPEC = { fields: [
+  { key: "code", label: "ISBN(JAN)", kind: "jan",
+    aliases: ["isbn(jan)", "isbn", "jan", "janコード", "條碼", "商品條碼", "國際條碼", "書號", "商品コード", "barcode", "ean"] },
+  { key: "name", label: "商品名", kind: "text", aliases: ["商品名", "商品名稱", "書名", "品名"] },
+  { key: "unit_price", label: "賣上價格", kind: "price",
+    aliases: ["賣上價格", "売上価格", "賣價", "售價", "實售價", "實際售價", "單價", "販売価格", "実売価格", "売価"] },
+  { key: "qty", label: "賣上數量", kind: "text",
+    aliases: ["賣上數量", "売上数量", "數量", "数量", "冊數", "銷售數量", "販売数", "売上数", "売数"] },
+  { key: "amount", label: "合計賣上金額", kind: "price",
+    aliases: ["合計賣上金額", "賣上金額", "売上金額", "合計金額", "銷售金額", "小計", "金額", "売上合計"] },
+  { key: "stock", label: "庫存（選用）", kind: "text",
+    aliases: ["庫存", "庫存量", "庫存數", "庫存數量", "在庫", "在庫数", "在庫数量", "現在庫", "現在庫数", "店在庫", "stock"] },
+] };
+const GROUP = "分組", SUB = "子分組", STOCK = "庫存", UNSET_GENERIC = "（未設定）";
+const UNSET = "（未設定類別）", UNKNOWN = "（不在對照表）", NOT_FOUND = "（資料庫查無）";
+const NEUTRAL_GROUPS = [UNSET, UNKNOWN, UNSET_GENERIC, NOT_FOUND];
+const PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"];
+const NEUTRAL = { [UNSET]: "#a3a29b", [UNKNOWN]: "#6b6a64", [NOT_FOUND]: "#d3d1c7", [UNSET_GENERIC]: "#a3a29b" };
+const OTHER = "#c3c2b7";
+const MAX_SLICES = 8;
+
+// ================================================================== 類別對照表（categories.py）
+const ck = s => normalize(s).replace(/ /g, "");
+class Categories {
+  constructor(rows) {                       // rows: [[大類, 小類], ...]
+    this.majors = [...new Set(rows.map(r => r[0]))];
+    this.toMajor = {};
+    for (const m of this.majors) this.toMajor[ck(m)] = m;
+    for (const [m, s] of rows) if (!(ck(s) in this.toMajor)) this.toMajor[ck(s)] = m;
+  }
+  majorOf(c) {
+    if (!cleanText(c)) return UNSET;
+    return this.toMajor[ck(c)] ?? UNKNOWN;
+  }
+}
+let TABLE = new Categories([]);
+async function loadCategories() {
+  try {
+    const rows = parseCSV(await fetchText("category_rules.csv"));
+    const h = rows[0].map(x => x.trim());
+    const iM = h.indexOf("大類"), iS = h.indexOf("小類");
+    TABLE = new Categories(rows.slice(1).filter(r => r.length > Math.max(iM, iS))
+      .map(r => [r[iM] ?? "", r[iS] ?? ""]));
+  } catch (e) { console.warn("類別對照表讀取失敗", e); }
+}
+
+// ================================================================== 讀檔（importer.py）
+// raw = { rows: [[值或 null, ...]], idx: [原始列號(0 起算)] }
+function makeRaw(rows) {
+  const width = Math.max(0, ...rows.map(r => r.length));
+  return { rows: rows.map(r => r.concat(Array(width - r.length).fill(null))), idx: rows.map((_, i) => i), width };
+}
+function readPasted(text) {
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter(l => l.trim());
+  if (!lines.length) return makeRaw([]);
+  const sample = lines.slice(0, 20).join("\n");
+  let rows;
+  if (sample.includes("\t")) rows = lines.map(l => l.split("\t"));
+  else if (sample.includes(",")) rows = parseCSV(lines.join("\n"));
+  else rows = lines.map(l => l.trim().split(/\s{2,}|\u3000/));
+  return makeRaw(rows.map(r => r.map(c => c.trim() || null)));
+}
+function decodeCSV(buf) {
+  for (const enc of ["utf-8", "big5", "shift_jis", "utf-16le"]) {
+    try { return new TextDecoder(enc, { fatal: true }).decode(buf); } catch (e) {}
+  }
+  throw new Error("無法辨識這個 CSV 的文字編碼，請另存成 UTF-8 或 Excel 格式再上傳。");
+}
+function readCSV(buf) {
+  const rows = parseCSV(decodeCSV(buf)).filter(r => !(r.length === 1 && r[0] === ""));
+  return makeRaw(rows.map(r => r.map(c => (c === "" ? null : c))));
+}
+function cellStr(v) {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return pyNumStr(v);
+  if (typeof v === "boolean") return v ? "True" : "False";
+  return String(v);
+}
+function readSheet(wb, name) {
+  const ws = wb.Sheets[name];
+  if (!ws || !ws["!ref"]) return makeRaw([]);
+  const r = XLSX.utils.decode_range(ws["!ref"]);
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, blankrows: true,
+    range: { s: { r: 0, c: 0 }, e: r.e } });
+  // 跟 pandas 一樣略過整列空白的列
+  return makeRaw(rows.map(row => row.map(cellStr)).filter(row => row.some(v => v !== null)));
+}
+const ifields = spec => spec.fields;
+function hasHeader(raw, spec, scan = 30) {
+  const all = new Set(ifields(spec).flatMap(f => f.aliases.map(ck)));
+  return raw.rows.slice(0, scan).some(r => r.some(v => all.has(ck(v))));
+}
+function detectHeaderRow(raw, spec, scan = 30) {
+  const all = new Set(ifields(spec).flatMap(f => f.aliases.map(ck)));
+  let best = 0, hits = 0;
+  raw.rows.slice(0, scan).forEach((r, i) => {
+    const h = r.filter(v => all.has(ck(v))).length;
+    if (h > hits) { best = i; hits = h; }
+  });
+  return best;
+}
+// df = { columns: [...], rows: [{ idx, v: [...] }] }
+function applyHeader(raw, h) {
+  const seen = {};
+  const columns = (raw.rows[h] || []).map((v, i) => {
+    let name = cleanText(v) || `(第${i + 1}欄)`;
+    if (name in seen) { seen[name]++; name = `${name}_${seen[name]}`; } else seen[name] = 0;
+    return name;
+  });
+  const rows = [];
+  for (let i = h + 1; i < raw.rows.length; i++)
+    if (raw.rows[i].some(v => v !== null)) rows.push({ idx: raw.idx[i], v: raw.rows[i] });
+  return { columns, rows };
+}
+function noHeader(raw) {
+  const columns = Array.from({ length: raw.width }, (_, i) => `第${i + 1}欄`);
+  const rows = [];
+  raw.rows.forEach((r, i) => { if (r.some(v => v !== null)) rows.push({ idx: raw.idx[i], v: r }); });
+  return { columns, rows };
+}
+function col(df, name) { const i = df.columns.indexOf(name); return df.rows.map(r => r.v[i]); }
+function guessMapping(columns, spec) {
+  const keyed = {};
+  for (const c of columns) keyed[ck(c)] = c;          // 同名時以後面的為準（同 Python dict）
+  const out = {};
+  for (const f of ifields(spec)) {
+    const a = f.aliases.find(a => ck(a) in keyed);
+    out[f.key] = a !== undefined ? keyed[ck(a)] : null;
+  }
+  return out;
+}
+function guessMappingByContent(df, spec) {
+  const sample = { columns: df.columns, rows: df.rows.slice(0, 50) };
+  const mapping = Object.fromEntries(ifields(spec).map(f => [f.key, null]));
+  const used = new Set();
+  const ratio = (c, test) => {
+    const vals = col(sample, c).filter(v => cleanText(v));
+    return vals.length ? vals.filter(test).length / vals.length : 0;
+  };
+  const pickBest = test => {
+    let best = null, bestR = -1;
+    for (const c of df.columns) if (!used.has(c)) { const r = ratio(c, test); if (r > bestR) { best = c; bestR = r; } }
+    return best !== null && bestR >= 0.6 ? best : null;
+  };
+  for (const f of ifields(spec)) if (f.kind === "isbn" || f.kind === "jan") {
+    const b = pickBest(v => CLEANERS[f.kind](v)); if (b) { mapping[f.key] = b; used.add(b); }
+  }
+  for (const f of ifields(spec)) if (f.kind === "price") {
+    const b = pickBest(v => /^\d{1,5}(\.0+)?$/.test(cleanPrice(v) || "")); if (b) { mapping[f.key] = b; used.add(b); }
+  }
+  const avgLen = c => { const vals = col(sample, c).map(cleanText).filter(Boolean);
+    return vals.length ? vals.reduce((s, v) => s + [...v].length, 0) / vals.length : 0; };
+  const textCols = df.columns.filter(c => !used.has(c) && avgLen(c) > 0).sort((a, b) => avgLen(b) - avgLen(a));
+  const textFields = ifields(spec).filter(f => f.kind === "text").map(f => f.key);
+  if (textCols.length && textFields.length) mapping[textFields[0]] = textCols[0];
+  return mapping;
+}
+
+// ================================================================== 計算（sales.py）
+function toNumber(raw) {
+  let s = cleanText(raw);
+  if (!s) return null;
+  s = normalize(s).replace(/(nt\$|nt|\$|¥|円|元|,|\s)/g, "");
+  const neg = s.startsWith("(") && s.endsWith(")");
+  s = s.replace(/^[()]+|[()]+$/g, "");
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/.test(s)) return null;
+  let v = parseFloat(s);
+  return neg ? -v : v;
+}
+const cleanCode = raw => cleanJan(raw) || cleanIsbn(raw);
+const round2 = v => Math.round(v * 100) / 100;
+
+function parseSales(df, mapping, extraCol) {
+  const rows = [], skipped = [];
+  const ci = k => (mapping[k] ? df.columns.indexOf(mapping[k]) : -1);
+  const idx = Object.fromEntries(["code", "name", "unit_price", "qty", "amount", "stock"].map(k => [k, ci(k)]));
+  const ei = extraCol ? df.columns.indexOf(extraCol) : -1;
+  for (const r of df.rows) {
+    const get = k => (idx[k] >= 0 ? r.v[idx[k]] : null);
+    const code = cleanCode(get("code"));
+    let qty = toNumber(get("qty")), price = toNumber(get("unit_price"));
+    let amount = toNumber(get("amount")); const stock = toNumber(get("stock"));
+    if (!code) { skipped.push({ "Excel 列號": r.idx + 1, "原始條碼": cleanText(get("code")), "原因": "條碼無法辨識（合計列也會被略過）" }); continue; }
+    if (qty === null) {
+      if (stock === null) { skipped.push({ "Excel 列號": r.idx + 1, "原始條碼": code, "原因": "沒有數量也沒有庫存" }); continue; }
+      qty = 0;
+    }
+    if (amount === null && qty === 0) amount = 0;
+    if (amount === null && price !== null) amount = price * qty;
+    if (price === null && amount !== null && qty) price = round2(amount / qty);
+    if (amount === null) { skipped.push({ "Excel 列號": r.idx + 1, "原始條碼": code, "原因": "沒有賣上價格也沒有金額" }); continue; }
+    rows.push({ code, name: cleanText(get("name")), unit_price: price, qty, amount, stock,
+                extra: ei >= 0 ? cleanText(r.v[ei]) : "" });
+  }
+  return { rows, skipped };
+}
+
+function dimensionValue(p, dim) {
+  let v = cleanText(p[dim.key]);
+  if (!v && dim.fallback) v = cleanText(p[dim.fallback]);
+  return v;
+}
+
+function buildDetail(rows, products, cat, spec, dim) {
+  const fromSales = dim.source === "sales";
+  const pk = cat.fields[0].key;
+  const info = {};
+  for (const p of products) info[p[pk]] = p;
+  const stockOf = {};
+  for (const r of rows) if (r.stock !== null) stockOf[r.code] = r.stock;
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.code + "\u0001" + (r.unit_price === null ? "NaN" : r.unit_price);
+    if (!groups.has(k)) groups.set(k, { code: r.code, unit_price: r.unit_price, name: r.name, qty: 0, amount: 0, extra: r.extra });
+    const g = groups.get(k); g.qty += r.qty; g.amount += r.amount;
+  }
+  const extraCols = spec.detail.map(d => d[0]);
+  const dimLabel = dim.label;
+  const showDimCol = !dim.mapped && !extraCols.includes(dimLabel);
+  const out = [];
+  for (const r of groups.values()) {
+    const p = info[r.code], found = p !== undefined;
+    let name = "";
+    if (found) name = spec.name.map(k => cleanText(p[k])).find(Boolean) || "";
+    const rec = { "ISBN(JAN)": r.code, "品番": found ? cleanText(p.model) : "", "商品名": name || r.name };
+    const value = fromSales ? cleanText(r.extra) : (found ? dimensionValue(p, dim) : "");
+    if (showDimCol) rec[dimLabel] = value;
+    for (const [label, key] of spec.detail) rec[label] = found ? cleanText(p[key]) : "";
+    if (fromSales && extraCols.includes(dimLabel) && !rec[dimLabel]) rec[dimLabel] = value;
+    Object.assign(rec, {
+      "店頭價格": found ? toNumber(p.price) : null,
+      "賣上價格": r.unit_price,
+      "賣上數量": r.qty,
+      "合計賣上金額": r.amount,
+      [STOCK]: stockOf[r.code] ?? null,
+    });
+    if (dim.mapped) { rec[GROUP] = found ? TABLE.majorOf(value) : NOT_FOUND; rec[SUB] = value || "（空白）"; }
+    else { rec[GROUP] = value || (found || fromSales ? UNSET_GENERIC : NOT_FOUND); rec[SUB] = ""; }
+    rec["在資料庫"] = found;
+    out.push(rec);
+  }
+  const cols = ["ISBN(JAN)", "品番", "商品名"].concat(showDimCol ? [dimLabel] : [], extraCols,
+    ["店頭價格", "賣上價格", "賣上數量", "合計賣上金額", STOCK, GROUP, SUB, "在資料庫"]);
+  out.sort((a, b) => b["合計賣上金額"] - a["合計賣上金額"] || b["賣上數量"] - a["賣上數量"]);
+  return { rows: out, cols, dim };
+}
+const hasStock = d => d.rows.some(r => r[STOCK] !== null);
+function detailCols(d) {
+  return d.cols.filter(c => ![STOCK, GROUP, SUB, "在資料庫"].includes(c)).concat(hasStock(d) ? [STOCK] : []);
+}
+function groupLabels(d) { return d.dim.mapped ? { [GROUP]: "大類", [SUB]: "類別" } : { [GROUP]: d.dim.label || "分組" }; }
+function groupOrder(d) {
+  const present = new Set(d.rows.map(r => r[GROUP]));
+  let head;
+  if (d.dim.mapped) head = TABLE.majors.filter(m => present.has(m));
+  else {
+    const amt = new Map();
+    for (const r of d.rows) amt.set(r[GROUP], (amt.get(r[GROUP]) || 0) + r["合計賣上金額"]);
+    head = [...amt.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(m => !NEUTRAL_GROUPS.includes(m));
+  }
+  return head.concat(NEUTRAL_GROUPS.filter(m => present.has(m)));
+}
+function stockBy(d, keyFn) {             // 每個品項只算一次
+  const seen = new Set(), out = new Map();
+  for (const r of d.rows) {
+    if (seen.has(r["ISBN(JAN)"])) continue;
+    seen.add(r["ISBN(JAN)"]);
+    const k = keyFn(r);
+    if (r[STOCK] !== null) out.set(k, (out.get(k) || 0) + r[STOCK]);
+    else if (!out.has(k)) out.set(k, null);
+  }
+  return out;
+}
+function summarize(rows) {
+  return { "品項數": new Set(rows.map(r => r["ISBN(JAN)"])).size,
+           "冊數": rows.reduce((s, r) => s + r["賣上數量"], 0),
+           "小計金額": rows.reduce((s, r) => s + r["合計賣上金額"], 0) };
+}
+function pivotMajor(d) {
+  const stock = hasStock(d), sb = stock ? stockBy(d, r => r[GROUP]) : null;
+  const order = groupOrder(d);
+  const g = order.map(m => ({ [GROUP]: m, ...summarize(d.rows.filter(r => r[GROUP] === m)) }));
+  const tq = g.reduce((s, r) => s + r["冊數"], 0), ta = g.reduce((s, r) => s + r["小計金額"], 0);
+  for (const r of g) {
+    r["冊數占比"] = tq ? r["冊數"] / tq : 0; r["金額占比"] = ta ? r["小計金額"] / ta : 0;
+    if (stock) r["庫存冊數"] = sb.get(r[GROUP]) ?? null;
+  }
+  const total = { [GROUP]: "合計", "品項數": new Set(d.rows.map(r => r["ISBN(JAN)"])).size, "冊數": tq,
+                  "小計金額": ta, "冊數占比": tq ? 1 : 0, "金額占比": ta ? 1 : 0 };
+  if (stock) total["庫存冊數"] = g.reduce((s, r) => s + (r["庫存冊數"] || 0), 0);
+  return g.concat([total]);
+}
+function pivotMinor(d) {
+  if (!d.dim.mapped) return null;
+  const stock = hasStock(d), sb = stock ? stockBy(d, r => r[GROUP] + "\u0001" + r[SUB]) : null;
+  const out = [];
+  for (const m of groupOrder(d)) {
+    const inM = d.rows.filter(r => r[GROUP] === m);
+    if (!inM.length) continue;
+    const subs = [...new Set(inM.map(r => r[SUB]))].sort();
+    const part = subs.map(s => {
+      const row = { [GROUP]: m, [SUB]: s, ...summarize(inM.filter(r => r[SUB] === s)) };
+      if (stock) row["庫存冊數"] = sb.get(m + "\u0001" + s) ?? null;
+      return row;
+    }).sort((a, b) => b["小計金額"] - a["小計金額"]);
+    out.push(...part);
+    const sub = { [GROUP]: m, [SUB]: "小計", "品項數": part.reduce((s, r) => s + r["品項數"], 0),
+                  "冊數": part.reduce((s, r) => s + r["冊數"], 0), "小計金額": part.reduce((s, r) => s + r["小計金額"], 0) };
+    if (stock) sub["庫存冊數"] = part.reduce((s, r) => s + (r["庫存冊數"] || 0), 0);
+    out.push(sub);
+  }
+  return out;
+}
+const countLabels = unit => (unit === "冊" ? {} : { "冊數": "數量", "冊數占比": "數量占比", "庫存冊數": "庫存數" });
+
+// ================================================================== 畫面狀態
+const S = {
+  cat: CATEGORIES[safeGet("tremanga_sales_cat")]?.sales ? safeGet("tremanga_sales_cat") : "books",
+  src: "file", file: null, wb: null, sheet: null, paste: "",
+  headerless: null, mapping: null, dimLabel: null, pick: "全部", sub: "全部", dataKey: "",
+};
+const $ = id => document.getElementById(id);
+const fmt0 = v => (v === null || v === undefined || v === "" ? "" :
+  Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 }));
+const fmtNum = v => (v === null || v === undefined || v === "" ? "" :
+  Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 }));
+const pct = v => (v * 100).toFixed(1) + "%";
+
+function renderTop() {
+  const kinds = CAT_IDS.filter(k => CATEGORIES[k].sales);
+  $("cats").innerHTML = kinds.map(k => `<button data-k="${k}" class="${k === S.cat ? "on" : ""}">${CATEGORIES[k].label}</button>`).join("");
+  $("srcs").innerHTML = [["file", "上傳檔案"], ["paste", "貼上文字"]]
+    .map(([k, l]) => `<button data-s="${k}" class="${k === S.src ? "on" : ""}">${l}</button>`).join("");
+  $("srcFile").style.display = S.src === "file" ? "" : "none";
+  $("srcPaste").style.display = S.src === "paste" ? "" : "none";
+}
+function resetInputState() { S.headerless = null; S.mapping = null; S.dimLabel = null; S.pick = "全部"; S.sub = "全部"; }
+$("cats").addEventListener("click", e => {
+  const k = e.target.dataset?.k; if (!k) return;
+  S.cat = k; safeSet("tremanga_sales_cat", k); S.dimLabel = null; S.pick = "全部"; S.sub = "全部";
+  renderTop(); render();
+});
+$("srcs").addEventListener("click", e => {
+  const s = e.target.dataset?.s; if (!s) return;
+  S.src = s; resetInputState(); renderTop(); render();
+});
+$("file").addEventListener("change", async e => {
+  const f = e.target.files[0]; resetInputState(); S.file = null; S.wb = null; S.sheet = null;
+  if (!f) return render();
+  const buf = await f.arrayBuffer();
+  S.file = { name: f.name, buf };
+  if (!/\.csv$/i.test(f.name)) {
+    try { S.wb = XLSX.read(buf, { type: "array" }); S.sheet = S.wb.SheetNames[0]; }
+    catch (err) { S.file.error = err; }
+  }
+  render();
+});
+let pasteTimer = null;
+$("paste").addEventListener("input", () => {
+  clearTimeout(pasteTimer);
+  pasteTimer = setTimeout(() => { S.paste = $("paste").value; resetInputState(); render(); }, 300);
+});
+
+function getRaw() {
+  if (S.src === "paste") return S.paste.trim() ? { raw: readPasted(S.paste), key: "p" + S.paste.length } : null;
+  if (!S.file) return null;
+  if (S.file.error) throw S.file.error;
+  if (/\.csv$/i.test(S.file.name)) return { raw: readCSV(S.file.buf), key: S.file.name };
+  return { raw: readSheet(S.wb, S.sheet), key: S.file.name + "|" + S.sheet, sheets: S.wb.SheetNames };
+}
+
+let renderSeq = 0;
+async function render() {
+  const seq = ++renderSeq;
+  const out = $("out"), cat = CATEGORIES[S.cat], spec = cat.sales;
+  let got;
+  try { got = getRaw(); }
+  catch (e) { out.innerHTML = `<div class="msg err">讀不了這份資料：${esc(e.message || e)}</div>`; return; }
+  if (!got) { out.innerHTML = `<div class="msg info">上傳或貼上賣上資料後開始分析。資料只在你的瀏覽器裡計算，不會存檔或上傳。</div>`; return; }
+  const { raw, sheets } = got;
+  let html = "";
+  if (sheets && sheets.length > 1)
+    html += `<div class="label">工作表</div><select id="sheet">${sheets.map(s => `<option ${s === S.sheet ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>`;
+  if (!raw.rows.length) { out.innerHTML = html + `<div class="msg warn">沒有讀到任何資料。</div>`; bindTop(); return; }
+
+  if (S.headerless === null) S.headerless = !hasHeader(raw, SALES_SPEC);
+  const df = S.headerless ? noHeader(raw) : applyHeader(raw, detectHeaderRow(raw, SALES_SPEC));
+  if (!S.mapping) S.mapping = S.headerless ? guessMappingByContent(df, SALES_SPEC) : guessMapping(df.columns, SALES_SPEC);
+  const mapping = S.mapping;
+  for (const k in mapping) if (mapping[k] && !df.columns.includes(mapping[k])) mapping[k] = null;
+
+  const opts = sel => `<option value="">（不使用）</option>` + df.columns.map(c =>
+    `<option ${c === sel ? "selected" : ""}>${esc(c)}</option>`).join("");
+  html += `<details id="mapbox"><summary>欄位對應（系統先自動判斷，不對的話在這裡改）</summary>
+    <label style="display:block;margin-top:8px;font-size:14px"><input type="checkbox" id="nohdr" ${S.headerless ? "checked" : ""}> 資料沒有欄位名稱列</label>
+    <div class="maprow">${SALES_SPEC.fields.map(f =>
+      `<div><label>${esc(f.label)}</label><select data-map="${f.key}">${opts(mapping[f.key])}</select></div>`).join("")}</div></details>`;
+
+  const missing = SALES_SPEC.fields.filter(f => f.key === "code" && !mapping.code).map(f => f.label);
+  let problem = null;
+  if (missing.length) problem = `請在「欄位對應」指定：${missing.join("、")}`;
+  else if (!mapping.qty && !mapping.stock) problem = "請在「欄位對應」指定「賣上數量」或「庫存」其中一個。";
+  else if (mapping.qty && !mapping.unit_price && !mapping.amount) problem = "請在「欄位對應」指定「賣上價格」或「合計賣上金額」其中一個。";
+  if (problem) { out.innerHTML = html + `<div class="msg warn">${problem}</div>`; bindTop(true); return; }
+
+  // 分析維度
+  const used = new Set(Object.values(mapping).filter(Boolean));
+  const dims = spec.dims.map(d => ({ ...d, source: "db" }))
+    .concat(df.columns.filter(c => !used.has(c)).map(c => ({ key: c, label: `${c}（賣上資料）`, source: "sales", column: c })));
+  if (!dims.length) { out.innerHTML = html + `<div class="msg warn">這個商品種類沒有可以用的分析維度。</div>`; bindTop(); return; }
+  if (!dims.some(d => d.label === S.dimLabel)) S.dimLabel = dims[0].label;
+  let dim = dims.find(d => d.label === S.dimLabel);
+  html += `<div class="label">分析維度（依什麼分組）</div><select id="dim">${dims.map(d =>
+    `<option ${d.label === S.dimLabel ? "selected" : ""}>${esc(d.label)}</option>`).join("")}</select>
+    <div class="cap">商品資料庫的欄位會用條碼對照；標示「（賣上資料）」的是你貼上的資料本身的欄位。</div>`;
+  if (dim.source === "sales") dim = { ...dim, label: dim.column };
+  const mapped = !!dim.mapped;
+
+  const { rows, skipped } = parseSales(df, mapping, dim.column);
+  if (!rows.length) { out.innerHTML = html + `<div class="msg err">沒有可以分析的資料，請檢查欄位對應。</div>`; bindTop(true); return; }
+
+  let entry;
+  if (!DBS[S.cat]) { out.innerHTML = html + `<div class="msg info">讀取${esc(cat.label)}資料庫中…</div>`; bindTop(); }
+  try { entry = await loadDB(S.cat); }
+  catch (e) { if (seq === renderSeq) out.innerHTML = html + `<div class="msg err">資料庫讀取失敗：${esc(e.message || e)}</div>`; return; }
+  if (seq !== renderSeq) return;
+
+  const detail = buildDetail(rows, fetchAll(entry, cat), cat, spec, dim);
+  const major = pivotMajor(detail), minor = pivotMinor(detail);
+  const names = groupLabels(detail), top = names[GROUP];
+  const unit = S.cat.startsWith("books") ? "冊" : "個";
+  const shown = { ...names, ...countLabels(unit) };
+  const rn = c => shown[c] || c;
+
+  // ---- 概況
+  const nMissing = detail.rows.filter(r => !r["在資料庫"]).length;
+  const unsetLabel = mapped ? UNSET : UNSET_GENERIC;
+  const nUnset = detail.rows.filter(r => r[GROUP] === unsetLabel).length;
+  const nUnknown = detail.rows.filter(r => r[GROUP] === UNKNOWN).length;
+  const tot = summarize(detail.rows);
+  html += `<div class="metrics">
+    <div class="metric"><div class="k">賣上${unit === "冊" ? "冊數" : "數量"}</div><div class="v">${fmt0(Math.trunc(tot["冊數"]))}</div></div>
+    <div class="metric"><div class="k">合計賣上金額</div><div class="v">${fmt0(tot["小計金額"])}</div></div>
+    <div class="metric"><div class="k">品項數</div><div class="v">${fmt0(tot["品項數"])}</div></div>
+    <div class="metric"><div class="k">${esc(top)}未設定</div><div class="v">${fmt0(nUnset)} 品項</div></div></div>`;
+  const notes = [];
+  if (skipped.length) notes.push(`略過 ${skipped.length} 列（條碼無法辨識或沒有數量／庫存，合計列也會被略過）`);
+  if (hasStock(detail)) {
+    const sb = stockBy(detail, () => "all").get("all") || 0;
+    const sold = new Map();
+    for (const r of detail.rows) sold.set(r["ISBN(JAN)"], (sold.get(r["ISBN(JAN)"]) || 0) + r["賣上數量"]);
+    const zero = [...sold.values()].filter(v => v === 0).length;
+    notes.push(`含庫存資料：庫存合計 ${fmt0(Math.trunc(sb))} ${unit}` + (zero ? `；其中 ${zero} 個品項只有庫存、沒有賣上（以 0、0 元列入）` : ""));
+  }
+  if (nMissing) notes.push(`${nMissing} 個品項在${cat.label}資料庫查不到（歸在${dim.source !== "sales" ? `「${NOT_FOUND}」` : "原分組"}），商品資訊、店頭價格會是空白`);
+  if (nUnknown) notes.push(`${nUnknown} 個品項的類別不在類別對照表，歸在「${UNKNOWN}」，可以到維護頁的「類別對照表」補上`);
+  if (nUnset && mapped) notes.push("類別未設定的商品，可以到維護頁「資料維護」的「批次設定類別」補上");
+  else if (nUnset) notes.push(`${top}空白的商品歸在「${UNSET_GENERIC}」，商品資訊補齊後再分析就會分進去`);
+  html += `<div class="notes">${notes.map(n => `<div>・${esc(n)}</div>`).join("")}</div>`;
+  if (skipped.length)
+    html += `<details><summary>查看略過的 ${skipped.length} 列</summary>${tableHTML(Object.keys(skipped[0]), skipped)}</details>`;
+
+  // ---- 圓餅圖
+  const cmap = colorMap(major, mapped);
+  html += `<div class="charts">${pieHTML(major, "冊數", `賣上${unit === "冊" ? "冊數" : "數量"}分布`, cmap, unit)}
+    ${pieHTML(major, "小計金額", "賣上小計金額分布", cmap, "元")}</div>`;
+  if (major.some(r => r[GROUP] !== "合計" && (r["冊數"] < 0 || r["小計金額"] < 0)))
+    html += `<div class="cap">退貨造成負值的分組不畫進圓餅圖，數字請看下方彙總表。</div>`;
+  if (!mapped && major.filter(r => r[GROUP] !== "合計").length > MAX_SLICES)
+    html += `<div class="cap">${esc(top)}超過 ${MAX_SLICES} 個，圓餅圖只畫金額前 ${MAX_SLICES - 1} 名，其餘併成「其他」；完整數字看下方彙總表。</div>`;
+
+  // ---- 彙總表
+  const majorCols = [GROUP, "品項數", "冊數", "小計金額", "冊數占比", "金額占比"].concat(hasStock(detail) ? ["庫存冊數"] : []);
+  html += `<h2>${esc(top)}彙總</h2>` + tableHTML(majorCols, major, rn, { pctCols: ["冊數占比", "金額占比"], totalKey: GROUP });
+  if (minor) {
+    const minorCols = [GROUP, SUB, "品項數", "冊數", "小計金額"].concat(hasStock(detail) ? ["庫存冊數"] : []);
+    html += `<details><summary>類別（小類）彙總</summary>${tableHTML(minorCols, minor, rn, { subtotalKey: SUB })}</details>`;
+  }
+
+  // ---- 商品明細
+  const present = groupOrder(detail);
+  if (S.pick !== "全部" && !present.includes(S.pick)) S.pick = "全部";
+  let view = S.pick === "全部" ? detail.rows : detail.rows.filter(r => r[GROUP] === S.pick);
+  html += `<h2>商品明細</h2>` + chooser(top, ["全部", ...present], S.pick, "pick");
+  if (S.pick !== "全部" && mapped) {
+    const minors = [...new Set(view.map(r => r[SUB]))];
+    if (minors.length > 1) {
+      if (S.sub !== "全部" && !minors.includes(S.sub)) S.sub = "全部";
+      html += chooser("類別", ["全部", ...minors.sort()], S.sub, "sub");
+      if (S.sub !== "全部") view = view.filter(r => r[SUB] === S.sub);
+    } else S.sub = "全部";
+  } else S.sub = "全部";
+  const vs = summarize(view);
+  html += `<div class="cap">${esc(S.pick)}：${fmt0(vs["品項數"])} 品項、${fmt0(Math.trunc(vs["冊數"]))} ${unit}、金額 ${fmt0(vs["小計金額"])}</div>`;
+  html += tableHTML(detailCols(detail), view, c => c, { wide: ["商品名"] });
+  html += `<button class="btn" id="dl">下載分析結果（Excel）</button>`;
+
+  out.innerHTML = html;
+  bindTop();
+  out.querySelectorAll("[data-choose]").forEach(el => el.addEventListener(el.tagName === "SELECT" ? "change" : "click", e => {
+    const which = el.dataset.choose, v = el.tagName === "SELECT" ? el.value : e.target.dataset.v;
+    if (v === undefined) return;
+    if (which === "pick") { S.pick = v; S.sub = "全部"; } else S.sub = v;
+    render();
+  }));
+  $("dl").addEventListener("click", () => downloadExcel(major, minor, detail, unit, cat, majorCols));
+}
+
+function bindTop(openMap) {
+  const sh = $("sheet");
+  if (sh) sh.addEventListener("change", () => { S.sheet = sh.value; resetInputState(); render(); });
+  const box = $("mapbox"); if (!box) return;
+  if (openMap || bindTop.open) box.open = true;
+  box.addEventListener("toggle", () => { bindTop.open = box.open; });
+  $("nohdr").addEventListener("change", e => { S.headerless = e.target.checked; S.mapping = null; render(); });
+  box.querySelectorAll("select[data-map]").forEach(s => s.addEventListener("change", () => {
+    S.mapping[s.dataset.map] = s.value || null; render();
+  }));
+  const d = $("dim"); if (d) d.addEventListener("change", () => { S.dimLabel = d.value; S.pick = "全部"; render(); });
+}
+
+function chooser(label, options, current, which) {
+  if (options.length <= 16)
+    return `<div class="label">${esc(label)}</div><div class="pills small" data-choose="${which}">` +
+      options.map(o => `<button data-v="${esc(o)}" class="${o === current ? "on" : ""}">${esc(o)}</button>`).join("") + `</div>`;
+  return `<div class="label">${esc(label)}</div><select data-choose="${which}">` +
+    options.map(o => `<option ${o === current ? "selected" : ""}>${esc(o)}</option>`).join("") + `</select>`;
+}
+
+const NUM_COLS = new Set(["品項數", "冊數", "小計金額", "庫存冊數", "店頭價格", "賣上價格", "賣上數量", "合計賣上金額", STOCK, "Excel 列號"]);
+function tableHTML(cols, rows, rn = c => c, o = {}) {
+  const pctCols = o.pctCols || [], wide = o.wide || [];
+  const head = cols.map(c => `<th>${esc(rn(c))}</th>`).join("");
+  const body = rows.slice(0, 2000).map(r => {
+    const isTotal = (o.totalKey && r[o.totalKey] === "合計") || (o.subtotalKey && r[o.subtotalKey] === "小計");
+    return `<tr class="${isTotal ? "total" : ""}">` + cols.map(c => {
+      const v = r[c];
+      if (pctCols.includes(c)) return `<td class="num">${pct(v)}</td>`;
+      if (NUM_COLS.has(c) && c !== "Excel 列號") return `<td class="num">${["小計金額", "冊數"].includes(c) ? fmt0(v) : fmtNum(v)}</td>`;
+      return `<td class="${wide.includes(c) ? "wide" : ""}">${esc(v ?? "")}</td>`;
+    }).join("") + "</tr>";
+  }).join("");
+  const more = rows.length > 2000 ? `<div class="cap">畫面只列出前 2,000 列，下載的 Excel 包含全部。</div>` : "";
+  return `<div class="tablebox"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${more}`;
+}
+
+// ---- 圓餅圖（甜甜圈）
+function pieFrame(major, valueCol) {
+  let data = major.filter(r => r[GROUP] !== "合計" && r[valueCol] > 0).map(r => ({ g: r[GROUP], v: r[valueCol] }));
+  const named = data.filter(d => !NEUTRAL_GROUPS.includes(d.g));
+  if (named.length > MAX_SLICES) {
+    const keep = new Set(named.slice(0, MAX_SLICES - 1).map(d => d.g));
+    const merged = new Map();
+    for (const d of data) {
+      const g = keep.has(d.g) || NEUTRAL_GROUPS.includes(d.g) ? d.g : "其他";
+      merged.set(g, (merged.get(g) || 0) + d.v);
+    }
+    data = [...merged.entries()].map(([g, v]) => ({ g, v }));
+  }
+  return data;
+}
+function colorMap(major, mapped) {
+  const cmap = { ...NEUTRAL, "其他": OTHER };
+  if (mapped) TABLE.majors.forEach((m, i) => { cmap[m] = i < PALETTE.length ? PALETTE[i] : OTHER; });
+  else {
+    const named = major.map(r => r[GROUP]).filter(g => g !== "合計" && !NEUTRAL_GROUPS.includes(g));
+    const limit = named.length > MAX_SLICES ? MAX_SLICES - 1 : MAX_SLICES;
+    named.forEach((g, i) => { cmap[g] = i < limit ? PALETTE[i] : OTHER; });
+  }
+  return cmap;
+}
+function pieHTML(major, valueCol, title, cmap, unit) {
+  const data = pieFrame(major, valueCol);
+  if (!data.length) return `<div class="chart"><h3>${esc(title)}</h3><div class="cap">沒有可以畫的資料。</div></div>`;
+  const total = data.reduce((s, d) => s + d.v, 0);
+  const R = 110, r = 55, C = 120;
+  let a = -Math.PI / 2, paths = "";
+  for (const d of data) {
+    const frac = d.v / total, a2 = a + frac * 2 * Math.PI, color = cmap[d.g] || OTHER;
+    const tip = `${d.g}\n${fmt0(d.v)} ${unit}（${pct(frac)}）`;
+    if (frac >= 0.9999) {
+      paths += `<path d="M${C},${C - R} A${R},${R} 0 1 1 ${C - 0.01},${C - R} L${C - 0.01},${C - r} A${r},${r} 0 1 0 ${C},${C - r} Z" fill="${color}"><title>${esc(tip)}</title></path>`;
+    } else {
+      const large = a2 - a > Math.PI ? 1 : 0;
+      const p = (rad, ang) => `${(C + rad * Math.cos(ang)).toFixed(2)},${(C + rad * Math.sin(ang)).toFixed(2)}`;
+      paths += `<path d="M${p(R, a)} A${R},${R} 0 ${large} 1 ${p(R, a2)} L${p(r, a2)} A${r},${r} 0 ${large} 0 ${p(r, a)} Z" fill="${color}" stroke="#fcfcfb" stroke-width="2"><title>${esc(tip)}</title></path>`;
+    }
+    a = a2;
+  }
+  const legend = data.map(d => `<div><span class="sw" style="background:${cmap[d.g] || OTHER}"></span>
+    <span class="nm" title="${esc(d.g)}">${esc(d.g)}</span><span class="pc">${pct(d.v / total)}</span></div>`).join("");
+  return `<div class="chart"><h3>${esc(title)}</h3><div class="chartbody">
+    <svg viewBox="0 0 240 240" width="220" height="220" style="flex:none">${paths}</svg>
+    <div class="legend">${legend}</div></div></div>`;
+}
+
+// ---- 下載 Excel（同 sales.to_excel_bytes）
+function downloadExcel(major, minor, detail, unit, cat, majorCols) {
+  const names = { ...groupLabels(detail), ...countLabels(unit) };
+  const top = names[GROUP];
+  const sheet = (cols, rows) => {
+    const header = cols.map(c => names[c] || c);
+    const keep = header.map((h, i) => header.indexOf(h) === i);       // 欄名重複時只留第一個
+    return XLSX.utils.aoa_to_sheet([header.filter((_, i) => keep[i])]
+      .concat(rows.map(r => cols.filter((_, i) => keep[i]).map(c => r[c] ?? null))));
+  };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet(majorCols, major), `${top}彙總`.slice(0, 31));
+  if (minor) XLSX.utils.book_append_sheet(wb, sheet([GROUP, SUB, "品項數", "冊數", "小計金額"]
+    .concat(hasStock(detail) ? ["庫存冊數"] : []), minor), "類別彙總");
+  const cols = detailCols(detail).concat([GROUP], names[SUB] ? [SUB] : []);
+  XLSX.utils.book_append_sheet(wb, sheet(cols, detail.rows), "商品明細");
+  XLSX.writeFile(wb, `賣上分析_${cat.label}_${top}.xlsx`);
+}
+
+// ================================================================== 開始
+$("nav").innerHTML = renderNav("sales");
+renderTop();
+loadCategories().then(render);
+</script>
+</body>
+</html>
