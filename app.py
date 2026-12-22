@@ -440,9 +440,9 @@ def _write_master(cat, records) -> tuple[bool, str]:
             lines.append(f"・{label}：寫入失敗 — {e}")
             continue
         if n == 0:
-            lines.append(f"・{label}：{skipped} 筆都已經在表上，沒有新增")
+            lines.append(f"・{label}：{skipped} 筆都已經在表上或「已處理」分頁，沒有新增")
         else:
-            extra = f"，{skipped} 筆已在表上而略過" if skipped else ""
+            extra = f"，{skipped} 筆已在表上或「已處理」分頁而略過" if skipped else ""
             lines.append(f"・{label}：已附加 {n} 筆（{where}）{extra}")
     return ok_all, "マスタ登録表\n\n" + "\n".join(lines)
 
@@ -455,7 +455,7 @@ def _master_section(cat, records, done_key):
     groups = ms.split_by_kind(records, cat)
     summary = "、".join(f"{MASTER_SHEETS[k]['label']} {len(v)} 筆" for k, v in groups.items())
     to_master = st.checkbox(f"同時附加到マスタ登録表（{summary}）", value=True, key=f"tomaster_{done_key}",
-                            help="978 開頭寫入書籍表，其他寫入非書籍表；表上已經有的條碼會略過。")
+                            help="978 開頭寫入書籍表，其他寫入非書籍表；表上或「已處理」分頁已經有的條碼會略過。")
     if to_master and st.button("檢查マスタ登録表（寫入位置、會新增幾筆）", key=f"chk_{done_key}"):
         for kind, recs in groups.items():
             label = MASTER_SHEETS[kind]["label"]
@@ -467,7 +467,7 @@ def _master_section(cat, records, done_key):
                     ws = ms.open_worksheet(st.secrets, confs[kind])
                     layout, todo, skipped = ms.plan(ws, recs, ms.sheet_spec(kind, cat))
                 st.info(f"**{label}**：將從第 {layout['next_row']} 列開始附加 {len(todo)} 筆，"
-                        f"{skipped} 筆已在表上會略過。\n\n寫入位置：{ms.describe(layout)}")
+                        f"{skipped} 筆已在表上或「已處理」分頁會略過。\n\n寫入位置：{ms.describe(layout)}")
             except Exception as e:
                 st.error(f"{label}：{e}")
     return to_master

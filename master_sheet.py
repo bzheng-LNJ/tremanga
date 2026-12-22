@@ -17,6 +17,11 @@ JANコード、商品名、商品名ヨミ、部門売価(0)、本体価格、�
     讀表頭列（config 的 header_row），用欄位名稱找到 JANコード、商品名…在哪一欄；
     再看現有資料裡「13 碼 ISBN」實際在哪一欄，跟表頭的 JANコード 比較，
     算出資料相對表頭的位移（仮中マ 的資料比表頭往左一欄），新資料照同樣的位置寫。
+
+「已處理」分頁：
+    已經人工搬到正式マスタ登録的書，會移到同一份試算表的「已處理」分頁。
+    附加前會把這個分頁裡的條碼也當作「已存在」，避免處理過的書又被加回來
+    （跟進貨自動化 outputs.update_master_sheets 的做法相同）。沒有這個分頁就略過。
 """
 import json
 import re
@@ -223,11 +228,43 @@ def split_by_kind(records: list[dict], cat: dict) -> dict:
     return out
 
 
+PROCESSED_WORKSHEET_NAME = "已處理"
+
+
+def _code_column(values: list[list[str]]):
+    """找出條碼（8 或 13 碼）最多的那一欄；整張表都沒有條碼時回傳 None。"""
+    counts = {}
+    for row in values:
+        for i, v in enumerate(row):
+            if db.clean_jan(v) and len(re.sub(r"\D", "", str(v))) in (8, 13):
+                counts[i] = counts.get(i, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
+def processed_codes(ws) -> set:
+    """同一份試算表「已處理」分頁裡的條碼。沒有這個分頁時回傳空集合；讀取失敗會丟出錯誤（寧可不寫，也不要重複寫入）。"""
+    import gspread
+    try:
+        pws = ws.spreadsheet.worksheet(PROCESSED_WORKSHEET_NAME)
+    except gspread.exceptions.WorksheetNotFound:
+        return set()
+    if pws.id == ws.id:                       # Secrets 指到的就是「已處理」分頁本身
+        return set()
+    try:
+        values = pws.get_all_values()
+    except Exception as e:
+        raise MasterSheetError(f"讀不到「{PROCESSED_WORKSHEET_NAME}」分頁：{e}")
+    col = _code_column(values)
+    if col is None:
+        return set()
+    return {db.clean_jan(r[col]) for r in values if len(r) > col and db.clean_jan(r[col])}
+
+
 def plan(ws, records: list[dict], spec: dict):
-    """回傳 (layout, 要寫入的 records, 已存在而略過的筆數)。"""
+    """回傳 (layout, 要寫入的 records, 已存在而略過的筆數)。已存在＝表上已有，或在「已處理」分頁裡。"""
     layout = detect_layout(ws.get_all_values(), spec)
     key = spec["columns"][spec["jan_header"]]
-    seen, todo = set(layout["existing"]), []
+    seen, todo = set(layout["existing"]) | processed_codes(ws), []
     for r in records:
         code = db.clean_jan(r.get(key))
         if code and code not in seen:
